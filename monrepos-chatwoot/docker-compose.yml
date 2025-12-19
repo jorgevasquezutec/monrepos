@@ -1,0 +1,98 @@
+services:
+  # Base de datos PostgreSQL con pgvector (requerido por Chatwoot para AI)
+  postgres:
+    image: pgvector/pgvector:pg15
+    container_name: chatwoot_postgres
+    restart: always
+    ports:
+      - '5432:5432'
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=chatwoot_production
+      - POSTGRES_USER=chatwoot
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-chatwoot_secret_2024}
+    networks:
+      - chatwoot_network
+
+  # Redis para cache y sidekiq
+  redis:
+    image: redis:7-alpine
+    container_name: chatwoot_redis
+    restart: always
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    networks:
+      - chatwoot_network
+
+  # Chatwoot Rails Server
+  chatwoot_web:
+    image: chatwoot/chatwoot:latest
+    container_name: chatwoot_web
+    restart: always
+    depends_on:
+      - postgres
+      - redis
+    ports:
+      - '3001:3000'
+    env_file:
+      - .env
+    environment:
+      - RAILS_ENV=production
+      - NODE_ENV=production
+      - INSTALLATION_ENV=docker
+      - SECRET_KEY_BASE=${SECRET_KEY_BASE}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3001}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_DATABASE=chatwoot_production
+      - POSTGRES_USERNAME=chatwoot
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-chatwoot_secret_2024}
+      - REDIS_URL=redis://redis:6379
+      - RAILS_LOG_TO_STDOUT=true
+    entrypoint: docker/entrypoints/rails.sh
+    command: bundle exec rails s -p 3000 -b 0.0.0.0
+    networks:
+      - chatwoot_network
+
+  # Sidekiq para procesar trabajos en background
+  chatwoot_worker:
+    image: chatwoot/chatwoot:latest
+    container_name: chatwoot_worker
+    restart: always
+    depends_on:
+      - postgres
+      - redis
+      - chatwoot_web
+    env_file:
+      - .env
+    environment:
+      - RAILS_ENV=production
+      - NODE_ENV=production
+      - INSTALLATION_ENV=docker
+      - SECRET_KEY_BASE=${SECRET_KEY_BASE}
+      - POSTGRES_HOST=postgres
+      - POSTGRES_DATABASE=chatwoot_production
+      - POSTGRES_USERNAME=chatwoot
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-chatwoot_secret_2024}
+      - REDIS_URL=redis://redis:6379
+    command: bundle exec sidekiq -C config/sidekiq.yml
+    networks:
+      - chatwoot_network
+  adminer:
+    image: adminer
+    command: [ "php", "-d", "upload_max_filesize=10G", "-d", "post_max_size=10G", "-d", "memory_limit=4G", "-S", "[::]:8081", "-t", "/var/www/html" ]
+    ports:
+      - "8081:8081"
+    depends_on:
+      - postgres
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  chatwoot_network:
+    driver: bridge
